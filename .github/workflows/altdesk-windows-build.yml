@@ -1,0 +1,232 @@
+name: AltDesk Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/altdesk-windows-build.yml
+
+permissions:
+  contents: read
+
+env:
+  RUSTDESK_VERSION: "1.5.3"
+  RUSTDESK_COMMIT: "95cca3f661f635b3cc85c04935fe8d96d8f432ef"
+  RUST_VERSION: "1.75.0"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  bridge:
+    name: Generate Flutter bindings
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/patches
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          path: stable
+          submodules: recursive
+          persist-credentials: false
+      - name: Install bridge prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ca-certificates clang cmake curl git g++ libclang-dev \
+            libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: rustfmt
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: "3.22.3"
+          cache: true
+      - name: Generate Rust and Dart bindings
+        working-directory: stable
+        run: |
+          cargo install cargo-expand --version 1.0.95 --locked
+          cargo install flutter_rust_bridge_codegen --version 1.80.1 --features uuid --locked
+          sed -i 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply ../.github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          (cd flutter && flutter pub get --enforce-lockfile)
+          flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: altdesk-flutter-bridge
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            stable/src/bridge_generated.rs
+            stable/src/bridge_generated.io.rs
+            stable/flutter/lib/generated_bridge.dart
+            stable/flutter/lib/generated_bridge.freezed.dart
+
+  topmost-window:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
+
+  windows:
+    name: Build and package Windows x64 Release
+    needs: [bridge, topmost-window]
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.RUSTDESK_COMMIT }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: altdesk-flutter-bridge
+      - uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
+        with:
+          version: "15.0.6"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          architecture: x64
+      - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt
+      - name: Set Flutter dependency cache directory
+        run: '"PUB_CACHE=$env:RUNNER_TEMP/altdesk-pub-cache" >> $env:GITHUB_ENV'
+      - uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: stable
+          flutter-version: "3.24.5"
+          architecture: x64
+      - name: Cache Flutter and vcpkg dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.PUB_CACHE }}
+            ${{ runner.temp }}/altdesk-vcpkg-cache
+          key: altdesk-windows-2022-x64-flutter-3.24.5-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('flutter/pubspec.lock', 'vcpkg.json', 'res/vcpkg/**', 'res/vcpkg-triplets/**') }}
+      - name: Install RustDesk Flutter engine
+        run: |
+          flutter precache --windows
+          $flutterRoot = Split-Path (Split-Path (Get-Command flutter.bat).Source)
+          $archive = Join-Path $env:RUNNER_TEMP 'windows-x64-release.zip'
+          $engine = Join-Path $flutterRoot 'bin/cache/artifacts/engine/windows-x64-release'
+          Invoke-WebRequest https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') {
+            throw 'RustDesk Flutter engine SHA-256 mismatch'
+          }
+          Expand-Archive -Path $archive -DestinationPath $engine -Force
+          git -C $flutterRoot apply "$env:GITHUB_WORKSPACE/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff"
+      - name: Install locked Flutter dependencies
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+      - uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2 # v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
+      - name: Install native dependencies
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP 'altdesk-vcpkg-cache'
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
+          & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static "--x-install-root=$env:VCPKG_ROOT/installed"
+      - name: Build and verify RustDesk
+        run: |
+          python build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item flutter/build/windows/x64/runner/Release rustdesk
+          $reportedVersion = (& ./rustdesk/rustdesk.exe --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $reportedVersion -cne $env:RUSTDESK_VERSION) {
+            throw "Expected RustDesk $env:RUSTDESK_VERSION, executable reported '$reportedVersion'"
+          }
+      - name: Stage verified upstream drivers
+        run: |
+          function Expand-VerifiedZip($url, $sha256, $destination) {
+            $archive = Join-Path $env:RUNNER_TEMP (Split-Path $url -Leaf)
+            Invoke-WebRequest -Uri $url -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $sha256) {
+              throw "SHA-256 mismatch for $url"
+            }
+            Expand-Archive -Path $archive -DestinationPath $destination
+          }
+
+          $printer = 'https://github.com/rustdesk/hbb_common/releases/download/driver'
+          Expand-VerifiedZip 'https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip' `
+            '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51' '.'
+          Remove-Item -Recurse usbmmidd_v2/Win32
+          Remove-Item usbmmidd_v2/deviceinstaller64.exe, usbmmidd_v2/deviceinstaller.exe, usbmmidd_v2/usbmmidd.bat
+          Move-Item usbmmidd_v2 rustdesk/
+          Expand-VerifiedZip "$printer/rustdesk_printer_driver_v4-1.4.zip" `
+            'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5' '.'
+          New-Item -ItemType Directory rustdesk/drivers | Out-Null
+          Move-Item rustdesk_printer_driver_v4-1.4 rustdesk/drivers/RustDeskPrinterDriver
+          Expand-VerifiedZip "$printer/printer_driver_adapter.zip" `
+            'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781' rustdesk
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: topmostwindow-artifacts-x64
+          path: rustdesk
+      - name: Build self-extracting portable EXE
+        shell: bash
+        run: |
+          runner_res=$(find flutter/build/windows/x64 -name Runner.res -print -quit)
+          if [[ -n "$runner_res" ]]; then
+            cp "$runner_res" libs/portable/Runner.res
+          fi
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd libs/portable
+          echo "brotli==1.1.0 --hash=sha256:906bc3a79de8c4ae5b86d3d75a8b77e44404b0f4261714306e3ad248d8ab0951" > "$RUNNER_TEMP/portable-requirements.txt"
+          python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/portable-requirements.txt"
+          python generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          popd
+          mkdir dist
+          mv target/release/rustdesk-portable-packer.exe "dist/rustdesk-${RUSTDESK_VERSION}-x86_64.exe"
+      - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
+      - name: Build MSI
+        working-directory: res/msi
+        run: |
+          python preprocess.py --arp -d ../../rustdesk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          nuget restore msi.sln
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 -p:TargetVersion=Windows10
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem 'Package/bin/*/Release/en-us/Package.msi')
+          if ($packages.Count -ne 1) { throw "Expected exactly one x64 MSI, found $($packages.Count)" }
+          Move-Item $packages[0].FullName "../../dist/rustdesk-$env:RUSTDESK_VERSION-x86_64.msi"
+      - name: Write checksums and source reference
+        working-directory: dist
+        run: |
+          $manifest = foreach ($extension in 'exe', 'msi') {
+            $file = Get-Item "rustdesk-$env:RUSTDESK_VERSION-x86_64.$extension"
+            if ($file.Length -eq 0) { throw "Empty package: $file" }
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          $manifest | Set-Content -Encoding ascii SHA256SUMS.txt
+          Copy-Item ../LICENCE .
+          @(
+            "RustDesk source: https://github.com/rustdesk/rustdesk/tree/$env:RUSTDESK_COMMIT"
+            "Build instructions and workflow: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/tree/$env:GITHUB_SHA"
+            "Build run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          ) | Set-Content -Encoding ascii SOURCE.txt
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: altdesk-windows-x64
+          path: dist/
+          retention-days: 14
+          if-no-files-found: error

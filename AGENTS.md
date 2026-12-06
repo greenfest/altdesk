@@ -236,3 +236,12 @@ Then translate that source into the file's target language (infer the language f
 * New English-text keys use sentence case, not Title Case: `Use ID whitelisting`, **not** `Use ID Whitelisting`. Acronyms (ID, IP, 2FA…) stay uppercase. Legacy Title-Case keys (e.g. `Use IP Whitelisting`) stay as-is — do not rename them.
 * Since the key itself is the English display text, a sentence-case key usually needs **no** `en.rs` entry; add one only when the display text must differ from the key (e.g. `*_tip` keys).
 * Append each new key to `template.rs` (with `""`) and to every `src/lang/*.rs` file (translated, or `""` if unsure; always `""` for `it.rs`), at the end of the list.
+
+## AltDesk
+
+* Вноси минимум изменений в движок RustDesk. По возможности используй существующие точки расширения, инструменты сборки и форматы.
+* Сохраняй совместимость с обновлениями upstream. Фиксируй используемый стабильный коммит, проверяй его submodules, lock-файлы и отличия от базовой ветки.
+* Ставь безопасность и стабильность выше скорости. Сохраняй проверки целостности зависимостей и ограничения доступа.
+* Храни секреты вне исходного кода, workflows, журналов и артефактов. Сохраняй лицензионные уведомления и доступ к соответствующим исходникам при распространении.
+* Документируй существенные изменения в `docs/ALTDESK_PROJECT.md`, а изменения сборки, запуска и диагностики в `docs/ALTDESK_BUILD.md`.
+* Для этапа 1 используй `.github/workflows/altdesk-windows-build.yml`. Проверяй содержимое обоих пакетов и их SHA-256. Указывай отдельно, если сборка или проверка на Windows ещё не выполнена.
