@@ -1,0 +1,116 @@
+diff --git a/flutter/lib/desktop/widgets/tabbar_widget.dart b/flutter/lib/desktop/widgets/tabbar_widget.dart
+index 8eddca6e..81f910a3 100644
+--- a/flutter/lib/desktop/widgets/tabbar_widget.dart
++++ b/flutter/lib/desktop/widgets/tabbar_widget.dart
+@@ -650,9 +650,9 @@ class _DesktopTabState extends State<DesktopTab>
+                         ),
+                         Offstage(
+                             offstage: !showTitle,
+-                            child: const Text(
+-                              "RustDesk",
+-                              style: TextStyle(fontSize: 13),
++                            child: Text(
++                              appName,
++                              style: const TextStyle(fontSize: 13),
+                             ).marginOnly(left: 2))
+                       ]).marginOnly(
+                         left: 5,
+diff --git a/flutter/windows/CMakeLists.txt b/flutter/windows/CMakeLists.txt
+index 926941b8..02600b16 100644
+--- a/flutter/windows/CMakeLists.txt
++++ b/flutter/windows/CMakeLists.txt
+@@ -4,7 +4,7 @@ project(rustdesk LANGUAGES CXX)
+ 
+ # The name of the executable created for the application. Change this to change
+ # the on-disk name of your application.
+-set(BINARY_NAME "rustdesk")
++set(BINARY_NAME "AltDesk")
+ 
+ # Explicitly opt into modern CMake behaviors to avoid warnings with recent
+ # versions of CMake.
+diff --git a/flutter/windows/runner/Runner.rc b/flutter/windows/runner/Runner.rc
+index 88d18544..2ff6f5c7 100644
+--- a/flutter/windows/runner/Runner.rc
++++ b/flutter/windows/runner/Runner.rc
+@@ -90,12 +90,12 @@ BEGIN
+         BLOCK "040904e4"
+         BEGIN
+             VALUE "CompanyName", "Purslane Tech Pte. Ltd." "\0"
+-            VALUE "FileDescription", "RustDesk Remote Desktop" "\0"
++            VALUE "FileDescription", "AltDesk Remote Desktop" "\0"
+             VALUE "FileVersion", VERSION_AS_STRING "\0"
+-            VALUE "InternalName", "rustdesk" "\0"
++            VALUE "InternalName", "AltDesk" "\0"
+             VALUE "LegalCopyright", "Copyright © 2026 Purslane Tech Pte. Ltd. All rights reserved." "\0"
+-            VALUE "OriginalFilename", "rustdesk.exe" "\0"
+-            VALUE "ProductName", "RustDesk" "\0"
++            VALUE "OriginalFilename", "AltDesk.exe" "\0"
++            VALUE "ProductName", "AltDesk" "\0"
+             VALUE "ProductVersion", VERSION_AS_STRING "\0"
+         END
+     END
+diff --git a/flutter/windows/runner/main.cpp b/flutter/windows/runner/main.cpp
+index 4ac6b998..710052ca 100644
+--- a/flutter/windows/runner/main.cpp
++++ b/flutter/windows/runner/main.cpp
+@@ -84,7 +84,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
+         command_line_arguments.end());
+   }
+ 
+-  std::wstring app_name = L"RustDesk";
++  std::wstring app_name = L"AltDesk";
+   FUNC_RUSTDESK_GET_APP_NAME get_rustdesk_app_name = (FUNC_RUSTDESK_GET_APP_NAME)GetProcAddress(hInstance, "get_rustdesk_app_name");
+   if (get_rustdesk_app_name) {
+     wchar_t app_name_buffer[512] = {0};
+diff --git a/libs/portable/build.rs b/libs/portable/build.rs
+index 74e7cc70..4f50582e 100644
+--- a/libs/portable/build.rs
++++ b/libs/portable/build.rs
+@@ -8,7 +8,9 @@ fn main() {
+                 winapi::um::winnt::LANG_ENGLISH,
+                 winapi::um::winnt::SUBLANG_ENGLISH_US,
+             ))
+-            .set_manifest_file("../../res/manifest.xml");
++            .set_manifest_file("../../res/manifest.xml")
++            .set("FileDescription", "AltDesk Portable")
++            .set("ProductName", "AltDesk");
+         match res.compile() {
+             Err(e) => {
+                 write!(std::io::stderr(), "{}", e).unwrap();
+diff --git a/res/msi/preprocess.py b/res/msi/preprocess.py
+index ffbd4788..3f5c9d0a 100644
+--- a/res/msi/preprocess.py
++++ b/res/msi/preprocess.py
+@@ -539,8 +539,6 @@ if __name__ == "__main__":
+     if not init_global_vars(dist_dir, app_name, args):
+         sys.exit(-1)
+ 
+-    update_license_file(app_name)
+-
+     if not gen_pre_vars(args, dist_dir):
+         sys.exit(-1)
+ 
+diff --git a/src/common.rs b/src/common.rs
+index 4bc5bc2d..0ff16c6f 100644
+--- a/src/common.rs
++++ b/src/common.rs
+@@ -1177,6 +1177,11 @@ fn process_software_update_check_response(bytes: Bytes) -> ResultType<()> {
+ // Because the url is always `https://api.rustdesk.com/version/latest`.
+ #[tokio::main(flavor = "current_thread")]
+ pub async fn do_check_software_update() -> hbb_common::ResultType<()> {
++    // AltDesk is distributed through its own Windows build workflow.
++    if get_app_name() == "AltDesk" {
++        clear_software_update_url();
++        return Ok(());
++    }
+     let (request, url) =
+         hbb_common::version_check_request(hbb_common::VER_TYPE_RUSTDESK_CLIENT.to_string());
+     let proxy_conf = Config::get_socks();
+@@ -2507,6 +2512,7 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
+ }
+ 
+ pub fn load_custom_client() {
++    *config::APP_NAME.write().unwrap() = "AltDesk".to_owned();
+     #[cfg(debug_assertions)]
+     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
+         read_custom_client(data.trim());

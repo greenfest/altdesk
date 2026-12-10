@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - .github/workflows/altdesk-windows-build.yml
+      - .github/patches/altdesk-windows-branding.patch
 
 permissions:
   contents: read
@@ -144,12 +145,23 @@ jobs:
           New-Item -ItemType Directory -Force $cache | Out-Null
           $env:VCPKG_BINARY_SOURCES = "clear;files,$cache,readwrite"
           & "$env:VCPKG_ROOT/vcpkg.exe" install --triplet x64-windows-static "--x-install-root=$env:VCPKG_ROOT/installed"
-      - name: Build and verify RustDesk
+      - name: Check out AltDesk branding patch
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: altdesk-build
+          sparse-checkout: .github/patches
+          persist-credentials: false
+      - name: Apply AltDesk branding
+        run: git apply altdesk-build/.github/patches/altdesk-windows-branding.patch
+      - name: Build and verify AltDesk
         run: |
           python build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item flutter/build/windows/x64/runner/Release rustdesk
-          $reportedVersion = (& ./rustdesk/rustdesk.exe --version | Out-String).Trim()
+          if ((Get-Item ./rustdesk/AltDesk.exe).VersionInfo.ProductName -cne 'AltDesk') {
+            throw 'Unexpected Windows product name'
+          }
+          $reportedVersion = (& ./rustdesk/AltDesk.exe --version | Out-String).Trim()
           if ($LASTEXITCODE -ne 0 -or $reportedVersion -cne $env:RUSTDESK_VERSION) {
             throw "Expected RustDesk $env:RUSTDESK_VERSION, executable reported '$reportedVersion'"
           }
@@ -191,15 +203,15 @@ jobs:
           pushd libs/portable
           echo "brotli==1.1.0 --hash=sha256:906bc3a79de8c4ae5b86d3d75a8b77e44404b0f4261714306e3ad248d8ab0951" > "$RUNNER_TEMP/portable-requirements.txt"
           python -m pip install --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/portable-requirements.txt"
-          python generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          python generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/AltDesk.exe
           popd
           mkdir dist
-          mv target/release/rustdesk-portable-packer.exe "dist/rustdesk-${RUSTDESK_VERSION}-x86_64.exe"
+          mv target/release/rustdesk-portable-packer.exe "dist/AltDesk-${RUSTDESK_VERSION}-x86_64.exe"
       - uses: microsoft/setup-msbuild@6fb02220983dee41ce7ae257b6f4d8f9bf5ed4ce # v2
       - name: Build MSI
         working-directory: res/msi
         run: |
-          python preprocess.py --arp -d ../../rustdesk
+          python preprocess.py --arp --app-name AltDesk -d ../../rustdesk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           nuget restore msi.sln
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -207,12 +219,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $packages = @(Get-ChildItem 'Package/bin/*/Release/en-us/Package.msi')
           if ($packages.Count -ne 1) { throw "Expected exactly one x64 MSI, found $($packages.Count)" }
-          Move-Item $packages[0].FullName "../../dist/rustdesk-$env:RUSTDESK_VERSION-x86_64.msi"
+          Move-Item $packages[0].FullName "../../dist/AltDesk-$env:RUSTDESK_VERSION-x86_64.msi"
       - name: Write checksums and source reference
         working-directory: dist
         run: |
           $manifest = foreach ($extension in 'exe', 'msi') {
-            $file = Get-Item "rustdesk-$env:RUSTDESK_VERSION-x86_64.$extension"
+            $file = Get-Item "AltDesk-$env:RUSTDESK_VERSION-x86_64.$extension"
             if ($file.Length -eq 0) { throw "Empty package: $file" }
             $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($file.Name)"
